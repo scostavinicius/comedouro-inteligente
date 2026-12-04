@@ -8,7 +8,9 @@ Comedouro automático para gatos. Cada gato usa uma tag RFID na coleira; o comed
 
 - Identificação do gato por **RFID** (MFRC522).
 - Dosagem por peso: o **servo** abre a comporta e a **balança (HX711)** fecha quando atinge a porção do gato (limite de 20 s).
-- **Modo cadastro** pelo botão, para registrar novas tags (salvas na memória flash).
+- **Troca de modo por cliques** no botão (Normal → Cadastro → Calibração → Normal).
+- **Modo cadastro** para registrar novas tags (salvas na memória flash).
+- **Calibração da balança** pelo próprio botão, com o fator salvo na memória flash.
 - **Economia de energia**: deep sleep após 60 s sem movimento, despertar pelo **sensor PIR**.
 - **Dashboard no Adafruit IO**: histórico de alimentações com horário, último gato, porção liberada, status do comedouro e resumo do dia de cada gato.
 - Funciona **offline**: sem internet o comedouro continua alimentando; só o dashboard deixa de atualizar.
@@ -17,16 +19,18 @@ Comedouro automático para gatos. Cada gato usa uma tag RFID na coleira; o comed
 
 | Componente | Função | Pinos do ESP32 |
 |---|---|---|
-| MFRC522 (RFID) | Lê a tag do gato | SS=5, SCK=18, MOSI=23, MISO=19, RST=21 |
-| Servo | Comporta (0° fechada, 90° aberta) | 13 |
-| HX711 + célula de carga 5 kg | Balança | DT=16, SCK=17 |
+| MFRC522 (RFID) | Lê a tag do gato | SS=5, SCK=18, MOSI=32, MISO=19, RST=21 |
+| Servo | Comporta (0° fechada, 90° aberta) | 12 |
+| HX711 + célula de carga 5 kg | Balança | DT=23, SCK=22 |
 | Sensor PIR | Presença / despertar | 33 |
-| Botão | Alterna modo normal / cadastro | 25 (outro lado no GND) |
-| LED verde | Modo normal | 27 |
-| LED vermelho | Modo cadastro | 26 |
-| LED azul | Dormindo (deep sleep) | 14 |
+| Botão | Troca de modo (ciclo de cliques) | 13 (outro lado no GND) |
+| LED verde | Modo normal | 26 |
+| LED vermelho | Modo cadastro | 27 |
+| LED azul | Calibração (piscando) / deep sleep (aceso) | 25 |
 
 LEDs com resistor de 220 Ω. Na simulação tudo é alimentado em 3,3 V; **na montagem real o servo e o PIR precisam de 5 V** (servo com fonte própria e GND em comum com o ESP32).
+
+> O GPIO 12 (servo) é um pino de *boot* do ESP32: se estiver em nível alto ao ligar, a placa pode não iniciar. Se isso acontecer, troque o servo para outro pino (ex.: 4, 14 ou 15).
 
 ## Estrutura do repositório
 
@@ -44,10 +48,36 @@ LEDs com resistor de 220 Ω. Na simulação tudo é alimentado em 3,3 V; **na mo
 2. Clique no **"+"** ao lado das abas → *New file* → `secrets.h` e cole o conteúdo de `secrets.example.h`, preenchendo seu usuário e sua AIO Key.
 3. Inicie a simulação e abra o Serial Monitor. Devem aparecer `conectado!`, `Relogio sincronizado` e `Adafruit IO conectado!`.
 4. **Alimentar:** clique no leitor RFID e escolha uma tag. Durante a dosagem, clique na balança e **aumente o peso** para simular a ração caindo.
-5. **Cadastrar tag:** aperte o botão (LED vermelho), aproxime a tag nova e aperte de novo.
-6. **Deep sleep:** espere 60 s sem acionar o PIR (LED azul acende); clique no PIR para acordar.
+5. **Cadastrar tag:** clique no botão (LED vermelho) e aproxime a tag nova. O comedouro volta sozinho ao modo normal.
+6. **Calibrar a balança:** veja a seção abaixo.
+7. **Deep sleep:** espere 60 s sem acionar o PIR (LED azul acende); clique no PIR para acordar.
 
 No Wokwi a rede é sempre `Wokwi-GUEST`, sem senha. No projeto físico, altere `WIFI_SSID` e `WIFI_SENHA` no início do `sketch.ino`.
+
+## Modos e botão
+
+Cada clique no botão avança para o próximo modo:
+
+```
+Normal ──clique──► Cadastro ──clique──► Calibração ──clique──► Normal
+(verde)            (vermelho)           (azul piscando)
+```
+
+| Modo | O que faz | LED |
+|---|---|---|
+| **Normal** | Alimenta os gatos pelo RFID; dorme após 60 s sem movimento | Verde |
+| **Cadastro** | Registra a próxima tag aproximada e volta sozinho ao Normal | Vermelho |
+| **Calibração** | Ajusta a balança (RFID desligado, não dorme) | Azul piscando |
+
+**Como calibrar:**
+
+1. Esvazie a balança.
+2. Clique até o LED vermelho (Cadastro) e clique de novo: a **tara** é feita nesse clique e o LED azul começa a piscar.
+3. Coloque o peso de referência (`PESO_REFERENCIA_G`, 199 g) e clique: o fator é calculado, salvo na memória e o comedouro volta ao Normal.
+
+Se o último clique for dado sem peso na balança, a calibração é recusada e o fator antigo é mantido; por isso, cliques a mais nunca estragam a calibração. Enquanto a balança nunca foi calibrada, é usado o fator padrão `FATOR_PADRAO` (0.42, o valor do Wokwi).
+
+O botão tem debounce por estado estável (40 ms) e cliques feitos durante a dosagem ou a calibração são ignorados.
 
 ## Dashboard no Adafruit IO
 

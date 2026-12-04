@@ -37,27 +37,32 @@ const long FUSO_HORARIO = -3 * 3600;
 // PINOS
 // ==========================================
 
-// RFID
+// RFID (SPI com pinos definidos manualmente)
 #define RFID_SS       5
 #define RFID_RST      21
+#define RFID_MOSI     32
+#define RFID_MISO     19
+#define RFID_SCK      18
 
 // Servo
-#define SERVO_PIN     13
+// Atencao: GPIO 12 e pino de boot do ESP32. Se estiver em
+// nivel alto ao ligar, a placa pode nao iniciar.
+#define SERVO_PIN     12
 
 // Botao
-#define BUTTON_PIN    25
+#define BUTTON_PIN    13
 
 // LEDs
-#define LED_RED       26
-#define LED_GREEN     27
-#define LED_SLEEP     14
+#define LED_SLEEP     25
+#define LED_GREEN     26
+#define LED_RED       27
 
-// Sensor PIR
+// Sensor PIR (precisa ser um pino RTC para acordar do Deep Sleep)
 #define PIR_PIN       33
 
 // Balanca HX711
-#define HX_DT         16
-#define HX_SCK        17
+#define HX_DT         23
+#define HX_SCK        22
 
 // ==========================================
 // CONFIGURACOES
@@ -66,15 +71,29 @@ const long FUSO_HORARIO = -3 * 3600;
 #define MAX_GATOS 10
 
 const unsigned long TEMPO_SEM_MOVIMENTO = 60000;
-const unsigned long DEBOUNCE = 200;
+// Tempo que o botao precisa ficar estavel para valer a leitura
+const unsigned long DEBOUNCE = 40;
 
 const unsigned long TEMPO_MAXIMO_DOSAGEM = 20000;
 
 const int SERVO_FECHADO = 0;
 const int SERVO_ABERTO = 90;
 
-// Fator de calibracao utilizado no teste Wokwi
-const float FATOR_CALIBRACAO = 0.42;
+// Fator usado enquanto a balanca nunca foi calibrada
+// (0.42 e o valor que funciona no Wokwi). Depois da
+// calibracao, o fator salvo na memoria e usado no lugar.
+const float FATOR_PADRAO = 0.42;
+
+// Massa EXATA do peso usado na calibracao
+const float PESO_REFERENCIA_G = 199.0;
+
+// Leitura bruta minima (ja sem a tara) para aceitar a
+// calibracao. Abaixo disso, considera que nao ha peso.
+// No Wokwi, 199 g dao ~84; numa celula real, milhares.
+const float LEITURA_MINIMA_CALIBRACAO = 50.0;
+
+// Intervalo do pisca do LED azul durante a calibracao
+const unsigned long PISCA_CALIBRACAO = 400;
 
 // ==========================================
 // OBJETOS
@@ -142,17 +161,46 @@ const int TOTAL_PERFIS = sizeof(porcoes) / sizeof(porcoes[0]);
 // ESTADOS DO SISTEMA
 // ==========================================
 
-bool modoCadastro = false;
+// Cada clique no botao avanca o ciclo:
+// NORMAL -> CADASTRO -> CALIBRACAO -> NORMAL
+//
+// NORMAL:     alimenta os gatos (LED verde)
+// CADASTRO:   registra uma tag nova e volta sozinho ao
+//             NORMAL (LED vermelho)
+// CALIBRACAO: ao entrar, faz a tara com a balanca vazia;
+//             no clique seguinte, le o peso de referencia,
+//             salva o fator e volta ao NORMAL (LED azul piscando)
+enum Modo {
+  MODO_NORMAL,
+  MODO_CADASTRO,
+  MODO_CALIBRACAO
+};
+
+Modo modo = MODO_NORMAL;
+
+// Prototipo explicito: a IDE do Arduino pode gerar o
+// prototipo automatico antes do enum e falhar ao compilar
+void mudarModo(Modo novoModo);
+
+float fatorCalibracao = FATOR_PADRAO;
 
 bool balancaDisponivel = false;
 
 unsigned long ultimaMovimentacao = 0;
 
-unsigned long ultimoClique = 0;
-
 unsigned long ultimaLeitura = 0;
 
-bool estadoAnteriorBotao = HIGH;
+// Debounce do botao: so aceita a mudanca quando a leitura
+// fica igual por DEBOUNCE ms seguidos
+bool estadoEstavelBotao = HIGH;
+
+bool ultimaLeituraBotao = HIGH;
+
+unsigned long mudancaBotao = 0;
+
+unsigned long ultimoPisca = 0;
+
+bool ledPiscaAceso = false;
 
 String ultimoUID = "";
 
@@ -264,7 +312,18 @@ void publicarNumero(Adafruit_MQTT_Publish &feed, float valor) {
 
 String textoStatus() {
 
-  return modoCadastro ? "Modo cadastro" : "Modo normal";
+  switch (modo) {
+
+    case MODO_CADASTRO:
+      return "Modo cadastro";
+
+    case MODO_CALIBRACAO:
+      return "Calibrando: coloque " + String(PESO_REFERENCIA_G, 0) + " g";
+
+    default:
+      return "Modo normal";
+
+  }
 
 }
 
@@ -539,19 +598,38 @@ void registrarAlerta(const String &mensagem) {
 
 void atualizarLEDs() {
 
-  digitalWrite(LED_SLEEP, LOW);
+  digitalWrite(LED_GREEN, modo == MODO_NORMAL);
 
-  if (modoCadastro) {
+  digitalWrite(LED_RED, modo == MODO_CADASTRO);
 
-    digitalWrite(LED_RED, HIGH);
-    digitalWrite(LED_GREEN, LOW);
+  // Na calibracao o azul pisca (ver piscarLEDCalibracao);
+  // aceso fixo fica reservado para o Deep Sleep
+  ledPiscaAceso = (modo == MODO_CALIBRACAO);
 
-  } else {
+  digitalWrite(LED_SLEEP, ledPiscaAceso);
 
-    digitalWrite(LED_RED, LOW);
-    digitalWrite(LED_GREEN, HIGH);
+  ultimoPisca = millis();
+
+}
+
+void piscarLEDCalibracao() {
+
+  if (modo != MODO_CALIBRACAO) {
+
+    return;
 
   }
+
+  if (millis() - ultimoPisca >= PISCA_CALIBRACAO) {
+
+    ultimoPisca = millis();
+
+    ledPiscaAceso = !ledPiscaAceso;
+
+    digitalWrite(LED_SLEEP, ledPiscaAceso);
+
+  }
+
 }
 
 // ==========================================
@@ -708,6 +786,9 @@ void cadastrarTag(String uid) {
   Serial.println(
     "Associe essa tag a um gato no cadastro nutricional."
   );
+
+  // Cadastro concluido: volta sozinho ao modo normal
+  mudarModo(MODO_NORMAL);
 
 }
 
@@ -940,7 +1021,7 @@ void verificarRFID() {
 
   Serial.println(uid);
 
-  if (modoCadastro) {
+  if (modo == MODO_CADASTRO) {
 
     cadastrarTag(uid);
 
@@ -954,43 +1035,236 @@ void verificarRFID() {
 
   leitor.PCD_StopCrypto1();
 
+  // A dosagem trava o loop por ate 20 s: descarta cliques
+  // feitos nesse meio tempo para nao trocar de modo atrasado
+  sincronizarBotao();
+
+}
+
+// ==========================================
+// CALIBRACAO DA BALANCA
+// ==========================================
+
+// Espera o HX711 responder por ate "limite" ms
+bool esperarBalanca(unsigned long limite) {
+
+  unsigned long inicio = millis();
+
+  while (!balanca.is_ready() && millis() - inicio < limite) {
+
+    delay(10);
+
+  }
+
+  return balanca.is_ready();
+
+}
+
+bool realizarTara() {
+
+  Serial.println("\nRealizando tara (balanca vazia)...");
+
+  if (!esperarBalanca(1000)) {
+
+    Serial.println("ERRO: HX711 nao responde. Confira DT, SCK, VCC e GND.");
+
+    Serial.println("Calibracao cancelada.");
+
+    return false;
+
+  }
+
+  balanca.tare(20);
+
+  balancaDisponivel = true;
+
+  Serial.println("Tara concluida!");
+
+  return true;
+
+}
+
+void calcularCalibracao() {
+
+  Serial.println("\nCalculando fator de calibracao...");
+
+  if (!esperarBalanca(1000)) {
+
+    Serial.println("ERRO: HX711 nao responde. Fator mantido.");
+
+    return;
+
+  }
+
+  // Media de 20 leituras com o peso de referencia em cima,
+  // ja descontando a tara
+  float leituraBruta = balanca.get_value(20);
+
+  // Protege contra calibrar sem peso (ex.: cliques a mais)
+  if (fabs(leituraBruta) < LEITURA_MINIMA_CALIBRACAO) {
+
+    Serial.println("Leitura muito baixa: nenhum peso detectado.");
+
+    Serial.print("Fator mantido: ");
+
+    Serial.println(fatorCalibracao, 6);
+
+    return;
+
+  }
+
+  fatorCalibracao = leituraBruta / PESO_REFERENCIA_G;
+
+  balanca.set_scale(fatorCalibracao);
+
+  preferencias.putFloat("fator", fatorCalibracao);
+
+  Serial.println("CALIBRACAO CONCLUIDA!");
+
+  Serial.print("Leitura bruta: ");
+
+  Serial.println(leituraBruta, 1);
+
+  Serial.print("Novo fator (salvo na memoria): ");
+
+  Serial.println(fatorCalibracao, 6);
+
+  registrarAlerta("Balanca calibrada (fator " + String(fatorCalibracao, 4) + ")");
+
 }
 
 // ==========================================
 // BOTAO
 // ==========================================
 
-void verificarBotao() {
+// Considera o estado atual do botao como ja processado.
+// Usado no inicio e depois de operacoes que travam o loop.
+void sincronizarBotao() {
 
-  bool estadoAtual = digitalRead(BUTTON_PIN);
+  estadoEstavelBotao = digitalRead(BUTTON_PIN);
 
-  if (estadoAnteriorBotao == HIGH &&
-      estadoAtual == LOW &&
-      millis() - ultimoClique > DEBOUNCE) {
+  ultimaLeituraBotao = estadoEstavelBotao;
 
-    ultimoClique = millis();
+  mudancaBotao = millis();
 
-    modoCadastro = !modoCadastro;
+}
 
-    atualizarLEDs();
+// Retorna true uma unica vez a cada clique (no momento
+// em que o botao e pressionado e se mantem estavel)
+bool cliqueDetectado() {
 
-    if (modoCadastro) {
+  bool leitura = digitalRead(BUTTON_PIN);
+
+  // Qualquer oscilacao reinicia a contagem do debounce
+  if (leitura != ultimaLeituraBotao) {
+
+    ultimaLeituraBotao = leitura;
+
+    mudancaBotao = millis();
+
+  }
+
+  if (millis() - mudancaBotao >= DEBOUNCE &&
+      leitura != estadoEstavelBotao) {
+
+    estadoEstavelBotao = leitura;
+
+    return estadoEstavelBotao == LOW;
+
+  }
+
+  return false;
+
+}
+
+void mudarModo(Modo novoModo) {
+
+  modo = novoModo;
+
+  atualizarLEDs();
+
+  switch (modo) {
+
+    case MODO_NORMAL:
+
+      Serial.println("\nMODO NORMAL ATIVADO");
+
+      break;
+
+    case MODO_CADASTRO:
 
       Serial.println("\nMODO CADASTRO ATIVADO");
 
       Serial.println("Aproxime uma nova tag RFID.");
 
-    } else {
+      Serial.println("(clique de novo para ir a calibracao)");
 
-      Serial.println("\nMODO NORMAL ATIVADO");
+      break;
 
-    }
+    case MODO_CALIBRACAO:
 
-    publicarTexto(feedStatus, textoStatus());
+      Serial.println("\nMODO CALIBRACAO ATIVADO");
+
+      Serial.print("Coloque o peso de ");
+
+      Serial.print(PESO_REFERENCIA_G, 1);
+
+      Serial.println(" g e clique no botao.");
+
+      break;
 
   }
 
-  estadoAnteriorBotao = estadoAtual;
+  publicarTexto(feedStatus, textoStatus());
+
+  // Qualquer troca de modo conta como atividade
+  ultimaMovimentacao = millis();
+
+}
+
+void verificarBotao() {
+
+  if (!cliqueDetectado()) {
+
+    return;
+
+  }
+
+  switch (modo) {
+
+    case MODO_NORMAL:
+
+      mudarModo(MODO_CADASTRO);
+
+      break;
+
+    case MODO_CADASTRO:
+
+      // Tara feita na hora do clique: a balanca deve estar vazia
+      if (realizarTara()) {
+
+        mudarModo(MODO_CALIBRACAO);
+
+      } else {
+
+        mudarModo(MODO_NORMAL);
+
+      }
+
+      break;
+
+    case MODO_CALIBRACAO:
+
+      calcularCalibracao();
+
+      mudarModo(MODO_NORMAL);
+
+      break;
+
+  }
+
+  // Tara e calibracao travam o loop por alguns segundos
+  sincronizarBotao();
 
 }
 
@@ -1029,13 +1303,13 @@ void entrarDeepSleep() {
   digitalWrite(LED_SLEEP, HIGH);
 
   // Mantem LED azul aceso durante o sono
-  gpio_hold_en(GPIO_NUM_14);
+  gpio_hold_en((gpio_num_t)LED_SLEEP);
 
   gpio_deep_sleep_hold_en();
 
   // Configura o PIR como fonte de despertar
   esp_sleep_enable_ext0_wakeup(
-    GPIO_NUM_33,
+    (gpio_num_t)PIR_PIN,
     1
   );
 
@@ -1056,7 +1330,7 @@ void setup() {
   // Libera a retencao do LED azul
   gpio_deep_sleep_hold_dis();
 
-  gpio_hold_dis(GPIO_NUM_14);
+  gpio_hold_dis((gpio_num_t)LED_SLEEP);
 
   // Configura LEDs
   pinMode(LED_RED, OUTPUT);
@@ -1071,12 +1345,13 @@ void setup() {
   // Configura PIR
   pinMode(PIR_PIN, INPUT);
 
-  digitalWrite(LED_SLEEP, LOW);
-
   // Inicializa modo normal
-  modoCadastro = false;
+  modo = MODO_NORMAL;
 
   atualizarLEDs();
+
+  // Um botao ja pressionado ao ligar nao conta como clique
+  sincronizarBotao();
 
   // ========================================
   // MEMORIA PERMANENTE
@@ -1104,7 +1379,14 @@ void setup() {
 
   balanca.begin(HX_DT, HX_SCK);
 
-  balanca.set_scale(FATOR_CALIBRACAO);
+  // Usa o fator salvo na ultima calibracao, se existir
+  fatorCalibracao = preferencias.getFloat("fator", FATOR_PADRAO);
+
+  balanca.set_scale(fatorCalibracao);
+
+  Serial.print("Fator de calibracao: ");
+
+  Serial.println(fatorCalibracao, 6);
 
   Serial.println("Inicializando balanca...");
 
@@ -1138,7 +1420,7 @@ void setup() {
   // RFID
   // ========================================
 
-  SPI.begin(18, 19, 23, RFID_SS);
+  SPI.begin(RFID_SCK, RFID_MISO, RFID_MOSI, RFID_SS);
 
   leitor.PCD_Init();
 
@@ -1203,6 +1485,8 @@ void loop() {
 
   verificarBotao();
 
+  piscarLEDCalibracao();
+
   // ========================================
   // DASHBOARD
   // ========================================
@@ -1221,8 +1505,10 @@ void loop() {
   // RFID
   // ========================================
 
-  if (modoCadastro ||
-      millis() - ultimaMovimentacao < TEMPO_SEM_MOVIMENTO) {
+  // Na calibracao o RFID fica desligado
+  if (modo == MODO_CADASTRO ||
+      (modo == MODO_NORMAL &&
+       millis() - ultimaMovimentacao < TEMPO_SEM_MOVIMENTO)) {
 
     verificarRFID();
 
@@ -1232,7 +1518,9 @@ void loop() {
   // DEEP SLEEP
   // ========================================
 
-  if (!modoCadastro &&
+  // So dorme no modo normal (cadastro e calibracao
+  // ficam acordados ate terminar)
+  if (modo == MODO_NORMAL &&
       digitalRead(PIR_PIN) == LOW &&
       millis() - ultimaMovimentacao >= TEMPO_SEM_MOVIMENTO) {
 
