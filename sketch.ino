@@ -95,6 +95,10 @@ const float LEITURA_MINIMA_CALIBRACAO = 50.0;
 // Intervalo do pisca do LED azul durante a calibracao
 const unsigned long PISCA_CALIBRACAO = 400;
 
+// Comandos que chegam logo apos (re)conectar ao Adafruit IO
+// sao ignorados, para nao repetir um comando antigo
+const unsigned long JANELA_IGNORAR_COMANDOS = 3000;
+
 // ==========================================
 // OBJETOS
 // ==========================================
@@ -126,6 +130,10 @@ Adafruit_MQTT_Publish feedStatus(&mqtt, AIO_USUARIO "/feeds/status");
 // Um unico feed com o resumo do dia de todos os gatos,
 // ex.: "Aurora 40.0g/2x | Bento 15.0g/1x | Cristal 0.0g/0x"
 Adafruit_MQTT_Publish feedResumoHoje(&mqtt, AIO_USUARIO "/feeds/resumo-hoje");
+
+// Comandos enviados pelo dashboard (Momentary Buttons):
+// "normal", "cadastro", "tara" e "calibrar"
+Adafruit_MQTT_Subscribe feedComando(&mqtt, AIO_USUARIO "/feeds/comando");
 
 // ==========================================
 // CADASTRO DOS GATOS
@@ -213,6 +221,9 @@ int refeicoesHoje[MAX_GATOS];
 unsigned long ultimaTentativaMQTT = 0;
 
 unsigned long ultimoPing = 0;
+
+// Momento da ultima conexao bem-sucedida ao Adafruit IO
+unsigned long conexaoMQTT = 0;
 
 unsigned long ultimaChecagemDia = 0;
 
@@ -392,6 +403,8 @@ void manterMQTT(bool forcar) {
   Serial.println("Adafruit IO conectado!");
 
   ultimoPing = millis();
+
+  conexaoMQTT = millis();
 
   publicarResumo();
 
@@ -1222,6 +1235,61 @@ void mudarModo(Modo novoModo) {
 
 }
 
+// ==========================================
+// ACOES (usadas pelo botao e pelo dashboard)
+// ==========================================
+
+void acaoNormal() {
+
+  mudarModo(MODO_NORMAL);
+
+}
+
+void acaoCadastro() {
+
+  mudarModo(MODO_CADASTRO);
+
+}
+
+// Tara feita na hora: a balanca deve estar vazia
+void acaoTara() {
+
+  if (realizarTara()) {
+
+    mudarModo(MODO_CALIBRACAO);
+
+  } else {
+
+    mudarModo(MODO_NORMAL);
+
+  }
+
+  // A tara trava o loop por alguns segundos
+  sincronizarBotao();
+
+}
+
+void acaoCalibrar() {
+
+  if (modo != MODO_CALIBRACAO) {
+
+    Serial.println("Calibrar recusado: faca a tara primeiro.");
+
+    registrarAlerta("Calibrar recusado: faca a tara primeiro");
+
+    return;
+
+  }
+
+  calcularCalibracao();
+
+  mudarModo(MODO_NORMAL);
+
+  // A calibracao trava o loop por alguns segundos
+  sincronizarBotao();
+
+}
+
 void verificarBotao() {
 
   if (!cliqueDetectado()) {
@@ -1230,41 +1298,104 @@ void verificarBotao() {
 
   }
 
+  // Cada clique avanca o ciclo NORMAL -> CADASTRO -> CALIBRACAO
   switch (modo) {
 
     case MODO_NORMAL:
 
-      mudarModo(MODO_CADASTRO);
+      acaoCadastro();
 
       break;
 
     case MODO_CADASTRO:
 
-      // Tara feita na hora do clique: a balanca deve estar vazia
-      if (realizarTara()) {
-
-        mudarModo(MODO_CALIBRACAO);
-
-      } else {
-
-        mudarModo(MODO_NORMAL);
-
-      }
+      acaoTara();
 
       break;
 
     case MODO_CALIBRACAO:
 
-      calcularCalibracao();
-
-      mudarModo(MODO_NORMAL);
+      acaoCalibrar();
 
       break;
 
   }
 
-  // Tara e calibracao travam o loop por alguns segundos
-  sincronizarBotao();
+}
+
+// ==========================================
+// COMANDOS REMOTOS (feed "comando")
+// ==========================================
+
+void executarComando(String comando) {
+
+  comando.trim();
+
+  comando.toLowerCase();
+
+  // Momentary Button envia um valor vazio ao soltar
+  if (comando.length() == 0) {
+
+    return;
+
+  }
+
+  Serial.println("[IO] Comando recebido: " + comando);
+
+  if (comando == "normal") {
+
+    acaoNormal();
+
+  } else if (comando == "cadastro") {
+
+    acaoCadastro();
+
+  } else if (comando == "tara") {
+
+    acaoTara();
+
+  } else if (comando == "calibrar") {
+
+    acaoCalibrar();
+
+  } else {
+
+    registrarAlerta("Comando desconhecido: " + comando);
+
+  }
+
+}
+
+// Le os comandos do dashboard sem travar o loop
+void verificarComandos() {
+
+  if (!mqttPronto()) {
+
+    return;
+
+  }
+
+  Adafruit_MQTT_Subscribe *sub = mqtt.readSubscription(10);
+
+  if (sub != &feedComando) {
+
+    return;
+
+  }
+
+  String comando = String((char *)feedComando.lastread);
+
+  // Logo apos (re)conectar, descarta o que chegar: evita
+  // repetir um comando antigo (ex.: uma "tara") ao acordar
+  if (millis() - conexaoMQTT < JANELA_IGNORAR_COMANDOS) {
+
+    Serial.println("[IO] Comando antigo ignorado: " + comando);
+
+    return;
+
+  }
+
+  executarComando(comando);
 
 }
 
@@ -1430,6 +1561,10 @@ void setup() {
 
   conectarWiFi();
 
+  // A assinatura precisa ser registrada antes do connect();
+  // a biblioteca reassina sozinha a cada reconexao
+  mqtt.subscribe(&feedComando);
+
   // Zera os totais se o dia mudou enquanto dormia
   verificarNovoDia();
 
@@ -1492,6 +1627,8 @@ void loop() {
   // ========================================
 
   manterMQTT(false);
+
+  verificarComandos();
 
   if (millis() - ultimaChecagemDia > 60000) {
 
