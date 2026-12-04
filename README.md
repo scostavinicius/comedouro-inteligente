@@ -117,7 +117,28 @@ Para adicionar um gato, inclua uma linha nos três arrays; o resto do código e 
 
 ## Próximos passos
 
-- Juntar os dados de cada gato em uma `struct` e salvar nome/porção na flash, permitindo cadastro completo sem alterar o código.
-- Cadastrar gatos pelo dashboard (feed `config` + bloco de texto, recebido via `Adafruit_MQTT_Subscribe`).
+### 1. Troca de modo remota (Adafruit IO)
+
+O modo local (ciclo de cliques no botão) já está pronto; falta o remoto, que fica como forma principal, com o botão como alternativa offline.
+
+- Criar o feed `comando` (total de 6 feeds, dentro do limite de 10 do plano grátis).
+- No dashboard, um bloco **Momentary Button** por ação, cada um enviando um texto: `normal`, `cadastro`, `tara`, `calibrar`.
+- No ESP32, assinar o feed com `Adafruit_MQTT_Subscribe` e ler com `mqtt.readSubscription(10)` (timeout curto para não travar o loop); cada comando chama `mudarModo()` / `realizarTara()` / `calcularCalibracao()`.
+- **Ignorar o último valor do feed ao reconectar**, para não repetir um comando antigo (ex.: uma `tara`) ao acordar do deep sleep.
+- Dormindo o ESP32 não recebe comandos: é preciso acordá-lo pelo PIR antes. Fora do modo Normal ele já não dorme.
+
+### 2. Cadastro completo dos animais
+
+Hoje só a **tag** é cadastrada; nome, perfil e porção ficam fixos nos arrays `nomes`, `perfis` e `porcoes`, ligados às tags pela ordem. Da 4ª tag em diante a alimentação fica bloqueada.
+
+- Juntar os dados de cada gato em uma `struct` (UID, nome, perfil, porção) e salvar tudo na flash.
+- Permitir definir nome e porção sem alterar o código, pelo dashboard (feed `config` + bloco de texto, recebido via `Adafruit_MQTT_Subscribe`).
+- Permitir remover uma tag ou trocar o gato associado a ela.
+- Alternativa simples já usada em uma versão anterior: perfis padrão para as 10 posições ("Gato 4" … "Gato 10", 20 g cada), para que qualquer tag cadastrada possa comer.
+
+### 3. Melhorias menores
+
+- Sinalizar nos LEDs a dosagem em andamento (ex.: verde piscando) e tag desconhecida (vermelho pisca).
 - Tornar a dosagem não bloqueante (hoje o sistema fica até 20 s parado dosando).
-- Adaptar alimentação (5 V) e calibração da balança para o circuito físico.
+- Adaptar a alimentação (5 V) para o circuito físico.
+- Se o ESP32 não iniciar com o servo conectado, mover o servo do GPIO 12 (pino de boot) para o 16 ou 17, que ficaram livres.
