@@ -135,35 +135,43 @@ Adafruit_MQTT_Publish feedResumoHoje(&mqtt, AIO_USUARIO "/feeds/resumo-hoje");
 // "normal", "cadastro", "tara" e "calibrar"
 Adafruit_MQTT_Subscribe feedComando(&mqtt, AIO_USUARIO "/feeds/comando");
 
+// Cadastro dos gatos pelo dashboard (bloco Text),
+// ex.: "3 nome Dora", "3 porcao 25", "listar"
+Adafruit_MQTT_Subscribe feedConfig(&mqtt, AIO_USUARIO "/feeds/config");
+
 // ==========================================
 // CADASTRO DOS GATOS
 // ==========================================
 
-String uids[MAX_GATOS];
+// Todos os dados de um gato, salvos juntos na memoria
+// permanente (chave "gatos") e editaveis pelo feed "config"
+struct Gato {
+  char uid[21];     // ate 10 bytes de UID em hexadecimal
+  char nome[16];
+  char perfil[16];
+  uint16_t porcao;  // gramas; 0 = bloqueado (sem configuracao)
+};
+
+Gato gatos[MAX_GATOS];
 
 int totalGatos = 0;
 
-String nomes[] = {
-  "Aurora",
-  "Bento",
-  "Cristal"
-};
+// Maior porcao aceita pelo feed "config"
+const int PORCAO_MAXIMA = 200;
 
-String perfis[] = {
-  "Peso normal",
-  "Sobrepeso",
-  "Filhote"
-};
+// Perfis usados na primeira vez (ou ao migrar da versao que
+// salvava so as tags), na ordem das tags padrao
+const char *NOMES_PADRAO[] = { "Aurora", "Bento", "Cristal" };
 
-int porcoes[] = {
-  20,
-  15,
-  10
-};
+const char *PERFIS_PADRAO[] = { "Peso normal", "Sobrepeso", "Filhote" };
 
-// Quantos gatos tem perfil nutricional (calculado sozinho:
-// para adicionar um gato, basta incluir nos tres arrays acima)
-const int TOTAL_PERFIS = sizeof(porcoes) / sizeof(porcoes[0]);
+const uint16_t PORCOES_PADRAO[] = { 20, 15, 10 };
+
+const int TOTAL_PADRAO = sizeof(PORCOES_PADRAO) / sizeof(PORCOES_PADRAO[0]);
+
+// Posicao do gato que tera a tag trocada no proximo
+// cadastro (comando "<n> tag"), ou -1 para tag nova
+int indiceTrocaTag = -1;
 
 // ==========================================
 // ESTADOS DO SISTEMA
@@ -212,7 +220,7 @@ bool ledPiscaAceso = false;
 
 String ultimoUID = "";
 
-// Consumo de hoje de cada gato, na mesma ordem de uids[]
+// Consumo de hoje de cada gato, na mesma ordem de gatos[]
 // (salvo na memoria permanente para sobreviver ao Deep Sleep)
 float gramasHoje[MAX_GATOS];
 
@@ -326,6 +334,13 @@ String textoStatus() {
   switch (modo) {
 
     case MODO_CADASTRO:
+
+      if (indiceTrocaTag >= 0) {
+
+        return "Trocando a tag de " + String(gatos[indiceTrocaTag].nome);
+
+      }
+
       return "Modo cadastro";
 
     case MODO_CALIBRACAO:
@@ -465,13 +480,6 @@ String chaveRefeicoes(int indice) {
 
 }
 
-// Gatos que tem tag cadastrada E perfil nutricional
-int gatosComPerfil() {
-
-  return min(totalGatos, TOTAL_PERFIS);
-
-}
-
 void carregarTotaisDia() {
 
   for (int i = 0; i < MAX_GATOS; i++) {
@@ -504,28 +512,34 @@ void salvarTotaisGato(int indice) {
 
 }
 
-// Monta o texto do resumo com todos os gatos,
-// ex.: "Aurora 40.0g/2x | Bento 15.0g/1x | Cristal 0.0g/0x"
+// Monta o texto do resumo com os gatos liberados para comer
+// (porcao > 0), ex.: "Aurora 40.0g/2x | Bento 15.0g/1x"
 String montarResumoDia() {
 
   String resumo = "";
 
-  for (int i = 0; i < gatosComPerfil(); i++) {
+  for (int i = 0; i < totalGatos; i++) {
 
-    if (i > 0) {
+    if (gatos[i].porcao == 0) {
+
+      continue;
+
+    }
+
+    if (resumo.length() > 0) {
 
       resumo += " | ";
 
     }
 
-    resumo += nomes[i] + " " + String(gramasHoje[i], 1) +
+    resumo += String(gatos[i].nome) + " " + String(gramasHoje[i], 1) +
               "g/" + String(refeicoesHoje[i]) + "x";
 
   }
 
   if (resumo.length() == 0) {
 
-    resumo = "Nenhum gato cadastrado";
+    resumo = "Nenhum gato configurado";
 
   }
 
@@ -580,7 +594,9 @@ void registrarAlimentacao(int indice, float gramas, int porcao) {
 
   String hora = horaAtual();
 
-  String linha = hora + " | " + nomes[indice] +
+  String nome = String(gatos[indice].nome);
+
+  String linha = hora + " | " + nome +
                  " | " + String(gramas, 1) + " g";
 
   if (gramas < porcao) {
@@ -591,7 +607,7 @@ void registrarAlimentacao(int indice, float gramas, int porcao) {
 
   publicarTexto(feedHistorico, linha);
 
-  publicarTexto(feedUltimoGato, nomes[indice] + " (" + hora + ")");
+  publicarTexto(feedUltimoGato, nome + " (" + hora + ")");
 
   publicarNumero(feedPorcao, gramas);
 
@@ -646,31 +662,29 @@ void piscarLEDCalibracao() {
 }
 
 // ==========================================
-// PERSISTENCIA DAS TAGS
+// PERSISTENCIA DOS GATOS
 // ==========================================
 
-void salvarTags() {
+// Copia um texto para um campo de tamanho fixo da struct,
+// cortando o que nao couber
+void copiarTexto(char *destino, size_t tamanho, const String &texto) {
 
-  String dados = "";
-
-  for (int i = 0; i < totalGatos; i++) {
-
-    if (i > 0) {
-      dados += ",";
-    }
-
-    dados += uids[i];
-  }
-
-  preferencias.putString("uids", dados);
+  strlcpy(destino, texto.c_str(), tamanho);
 
 }
 
-// ==========================================
-// CARREGAR TAGS
-// ==========================================
+void salvarGatos() {
 
-void carregarTags() {
+  preferencias.putBytes("gatos", gatos, sizeof(Gato) * totalGatos);
+
+  preferencias.putInt("total", totalGatos);
+
+}
+
+// Primeira execucao ou versao antiga (que salvava so as
+// tags em "uids"): monta o cadastro a partir das tags,
+// com os perfis padrao nas primeiras posicoes
+void migrarGatos() {
 
   String dados = preferencias.getString(
     "uids",
@@ -702,17 +716,67 @@ void carregarTags() {
 
     }
 
-    if (uid.length() > 0) {
+    if (uid.length() == 0) {
 
-      uids[totalGatos] = uid;
-
-      totalGatos++;
+      continue;
 
     }
 
+    Gato &g = gatos[totalGatos];
+
+    copiarTexto(g.uid, sizeof(g.uid), uid);
+
+    if (totalGatos < TOTAL_PADRAO) {
+
+      copiarTexto(g.nome, sizeof(g.nome), NOMES_PADRAO[totalGatos]);
+
+      copiarTexto(g.perfil, sizeof(g.perfil), PERFIS_PADRAO[totalGatos]);
+
+      g.porcao = PORCOES_PADRAO[totalGatos];
+
+    } else {
+
+      copiarTexto(g.nome, sizeof(g.nome), "Gato " + String(totalGatos + 1));
+
+      copiarTexto(g.perfil, sizeof(g.perfil), "Sem perfil");
+
+      g.porcao = 0;
+
+    }
+
+    totalGatos++;
+
   }
 
-  Serial.print("Tags carregadas: ");
+  salvarGatos();
+
+  // O formato antigo nao e mais usado
+  preferencias.remove("uids");
+
+  Serial.println("Cadastro montado a partir das tags.");
+
+}
+
+void carregarGatos() {
+
+  if (!preferencias.isKey("gatos")) {
+
+    migrarGatos();
+
+  } else {
+
+    totalGatos = preferencias.getInt("total", 0);
+
+    // Protege contra dados inconsistentes na memoria
+    int cabem = preferencias.getBytesLength("gatos") / sizeof(Gato);
+
+    totalGatos = constrain(totalGatos, 0, min(cabem, MAX_GATOS));
+
+    preferencias.getBytes("gatos", gatos, sizeof(Gato) * totalGatos);
+
+  }
+
+  Serial.print("Gatos carregados: ");
   Serial.println(totalGatos);
 
 }
@@ -751,7 +815,7 @@ int localizarGato(String uid) {
 
   for (int i = 0; i < totalGatos; i++) {
 
-    if (uids[i] == uid) {
+    if (uid == gatos[i].uid) {
 
       return i;
 
@@ -767,7 +831,45 @@ int localizarGato(String uid) {
 // MODO CADASTRO
 // ==========================================
 
+// Troca a tag do gato escolhido pelo comando "<n> tag"
+void trocarTag(String uid) {
+
+  int indice = indiceTrocaTag;
+
+  int dono = localizarGato(uid);
+
+  if (dono != -1 && dono != indice) {
+
+    Serial.println("Essa tag ja pertence a outro gato!");
+
+    registrarAlerta("Tag " + uid + " ja pertence a " + String(gatos[dono].nome));
+
+    return;
+
+  }
+
+  copiarTexto(gatos[indice].uid, sizeof(gatos[indice].uid), uid);
+
+  salvarGatos();
+
+  Serial.println("TAG TROCADA!");
+
+  registrarAlerta(String(gatos[indice].nome) + " agora usa a tag " + uid);
+
+  // Troca concluida: volta sozinho ao modo normal
+  mudarModo(MODO_NORMAL);
+
+}
+
 void cadastrarTag(String uid) {
+
+  if (indiceTrocaTag >= 0) {
+
+    trocarTag(uid);
+
+    return;
+
+  }
 
   if (localizarGato(uid) != -1) {
 
@@ -785,11 +887,28 @@ void cadastrarTag(String uid) {
 
   }
 
-  uids[totalGatos] = uid;
+  // Tag nova entra bloqueada (porcao 0) ate ser
+  // configurada pelo feed "config"
+  Gato &g = gatos[totalGatos];
+
+  copiarTexto(g.uid, sizeof(g.uid), uid);
+
+  copiarTexto(g.nome, sizeof(g.nome), "Gato " + String(totalGatos + 1));
+
+  copiarTexto(g.perfil, sizeof(g.perfil), "Sem perfil");
+
+  g.porcao = 0;
+
+  // Comeca o dia zerado nessa posicao
+  gramasHoje[totalGatos] = 0;
+
+  refeicoesHoje[totalGatos] = 0;
+
+  salvarTotaisGato(totalGatos);
 
   totalGatos++;
 
-  salvarTags();
+  salvarGatos();
 
   Serial.println("NOVA TAG CADASTRADA!");
 
@@ -797,7 +916,12 @@ void cadastrarTag(String uid) {
   Serial.println(uid);
 
   Serial.println(
-    "Associe essa tag a um gato no cadastro nutricional."
+    "Defina a porcao pelo dashboard para liberar a alimentacao."
+  );
+
+  registrarAlerta(
+    "Tag " + uid + " cadastrada como gato " + String(totalGatos) +
+    ": defina a porcao (ex.: " + String(totalGatos) + " porcao 20)"
   );
 
   // Cadastro concluido: volta sozinho ao modo normal
@@ -937,36 +1061,36 @@ void identificarGato(String uid) {
 
   Serial.println("\n========================");
 
-  // Os primeiros gatos (um por posicao nos arrays
-  // nomes/perfis/porcoes) possuem perfis nutricionais
+  Gato &g = gatos[indice];
 
-  if (indice < TOTAL_PERFIS) {
+  // Porcao 0 = tag cadastrada mas ainda nao configurada
+  if (g.porcao > 0) {
 
     Serial.print("Gato: ");
 
-    Serial.println(nomes[indice]);
+    Serial.println(g.nome);
 
     Serial.print("Perfil: ");
 
-    Serial.println(perfis[indice]);
+    Serial.println(g.perfil);
 
     Serial.print("Porcao configurada: ");
 
-    Serial.print(porcoes[indice]);
+    Serial.print(g.porcao);
 
     Serial.println(" g");
 
-    float liberado = liberarRacao(porcoes[indice]);
+    float liberado = liberarRacao(g.porcao);
 
     if (liberado < 0) {
 
       registrarAlerta(
-        nomes[indice] + " nao comeu: balanca indisponivel"
+        String(g.nome) + " nao comeu: balanca indisponivel"
       );
 
     } else {
 
-      registrarAlimentacao(indice, liberado, porcoes[indice]);
+      registrarAlimentacao(indice, liberado, g.porcao);
 
     }
 
@@ -1192,6 +1316,13 @@ bool cliqueDetectado() {
 
 void mudarModo(Modo novoModo) {
 
+  // Sair do cadastro cancela uma troca de tag pendente
+  if (novoModo != MODO_CADASTRO) {
+
+    indiceTrocaTag = -1;
+
+  }
+
   modo = novoModo;
 
   atualizarLEDs();
@@ -1208,7 +1339,17 @@ void mudarModo(Modo novoModo) {
 
       Serial.println("\nMODO CADASTRO ATIVADO");
 
-      Serial.println("Aproxime uma nova tag RFID.");
+      if (indiceTrocaTag >= 0) {
+
+        Serial.print("Aproxime a nova tag de ");
+
+        Serial.println(gatos[indiceTrocaTag].nome);
+
+      } else {
+
+        Serial.println("Aproxime uma nova tag RFID.");
+
+      }
 
       Serial.println("(clique de novo para ir a calibracao)");
 
@@ -1246,6 +1387,9 @@ void acaoNormal() {
 }
 
 void acaoCadastro() {
+
+  // Cadastro de tag nova (nao e troca de tag)
+  indiceTrocaTag = -1;
 
   mudarModo(MODO_CADASTRO);
 
@@ -1324,6 +1468,264 @@ void verificarBotao() {
 }
 
 // ==========================================
+// CADASTRO PELO DASHBOARD (feed "config")
+// ==========================================
+
+// Resposta da configuracao: Serial + historico do dashboard
+void responderConfig(const String &mensagem) {
+
+  Serial.println("[CONFIG] " + mensagem);
+
+  registrarAlerta(mensagem);
+
+}
+
+// Publica a lista de gatos no historico, em partes curtas
+// (a biblioteca MQTT limita o tamanho de cada envio)
+void listarGatos() {
+
+  if (totalGatos == 0) {
+
+    responderConfig("Nenhum gato cadastrado");
+
+    return;
+
+  }
+
+  String parte = "";
+
+  for (int i = 0; i < totalGatos; i++) {
+
+    String item = String(i + 1) + " " + gatos[i].nome + " " +
+                  String(gatos[i].porcao) + "g [" + gatos[i].uid + "]";
+
+    if (parte.length() > 0 && parte.length() + item.length() > 90) {
+
+      responderConfig(parte);
+
+      parte = "";
+
+    }
+
+    if (parte.length() > 0) {
+
+      parte += " | ";
+
+    }
+
+    parte += item;
+
+  }
+
+  responderConfig(parte);
+
+}
+
+bool somenteDigitos(const String &texto) {
+
+  if (texto.length() == 0) {
+
+    return false;
+
+  }
+
+  for (unsigned int i = 0; i < texto.length(); i++) {
+
+    if (!isDigit(texto[i])) {
+
+      return false;
+
+    }
+
+  }
+
+  return true;
+
+}
+
+// Remove o gato da posicao "indice", puxando os seguintes
+// (e os totais do dia) uma posicao para tras
+void removerGato(int indice) {
+
+  String nome = String(gatos[indice].nome);
+
+  // As posicoes vao mudar: cancela uma troca de tag pendente
+  if (indiceTrocaTag >= 0) {
+
+    mudarModo(MODO_NORMAL);
+
+  }
+
+  for (int i = indice; i < totalGatos - 1; i++) {
+
+    gatos[i] = gatos[i + 1];
+
+    gramasHoje[i] = gramasHoje[i + 1];
+
+    refeicoesHoje[i] = refeicoesHoje[i + 1];
+
+    salvarTotaisGato(i);
+
+  }
+
+  totalGatos--;
+
+  gramasHoje[totalGatos] = 0;
+
+  refeicoesHoje[totalGatos] = 0;
+
+  salvarTotaisGato(totalGatos);
+
+  salvarGatos();
+
+  responderConfig(nome + " removido");
+
+}
+
+// Formato: "<n> <campo> [valor]", com n a partir de 1
+//   3 nome Dora | 3 perfil Filhote | 3 porcao 25
+//   3 remover   | 3 tag             | listar
+void executarConfig(String texto) {
+
+  texto.trim();
+
+  if (texto.length() == 0) {
+
+    return;
+
+  }
+
+  Serial.println("[IO] Config recebida: " + texto);
+
+  if (texto.equalsIgnoreCase("listar")) {
+
+    listarGatos();
+
+    return;
+
+  }
+
+  // Separa "<n>", "<campo>" e o resto (valor)
+  int espaco1 = texto.indexOf(' ');
+
+  String numero = espaco1 == -1 ? texto : texto.substring(0, espaco1);
+
+  String resto = espaco1 == -1 ? "" : texto.substring(espaco1 + 1);
+
+  resto.trim();
+
+  int espaco2 = resto.indexOf(' ');
+
+  String campo = espaco2 == -1 ? resto : resto.substring(0, espaco2);
+
+  String valor = espaco2 == -1 ? "" : resto.substring(espaco2 + 1);
+
+  campo.toLowerCase();
+
+  valor.trim();
+
+  if (!somenteDigitos(numero) || campo.length() == 0) {
+
+    responderConfig("Config invalida: " + texto);
+
+    return;
+
+  }
+
+  int n = numero.toInt();
+
+  if (n < 1 || n > totalGatos) {
+
+    responderConfig("Gato " + numero + " nao existe (1 a " + String(totalGatos) + ")");
+
+    return;
+
+  }
+
+  int indice = n - 1;
+
+  Gato &g = gatos[indice];
+
+  if (campo == "nome") {
+
+    if (valor.length() == 0) {
+
+      responderConfig("Informe o nome: " + numero + " nome Dora");
+
+      return;
+
+    }
+
+    copiarTexto(g.nome, sizeof(g.nome), valor);
+
+    responderConfig("Gato " + numero + " agora se chama " + g.nome);
+
+  } else if (campo == "perfil") {
+
+    if (valor.length() == 0) {
+
+      responderConfig("Informe o perfil: " + numero + " perfil Filhote");
+
+      return;
+
+    }
+
+    copiarTexto(g.perfil, sizeof(g.perfil), valor);
+
+    responderConfig(String(g.nome) + ": perfil " + g.perfil);
+
+  } else if (campo == "porcao") {
+
+    if (!somenteDigitos(valor) || valor.toInt() > PORCAO_MAXIMA) {
+
+      responderConfig("Porcao invalida (0 a " + String(PORCAO_MAXIMA) + " g)");
+
+      return;
+
+    }
+
+    g.porcao = valor.toInt();
+
+    if (g.porcao == 0) {
+
+      responderConfig(String(g.nome) + ": alimentacao bloqueada");
+
+    } else {
+
+      responderConfig(String(g.nome) + ": porcao " + String(g.porcao) + " g");
+
+    }
+
+  } else if (campo == "remover") {
+
+    removerGato(indice);
+
+  } else if (campo == "tag") {
+
+    // Troca a tag: a proxima tag lida passa a ser deste gato
+    indiceTrocaTag = indice;
+
+    mudarModo(MODO_CADASTRO);
+
+    responderConfig("Aproxime a nova tag de " + String(g.nome));
+
+    return;
+
+  } else {
+
+    responderConfig("Campo desconhecido: " + campo);
+
+    return;
+
+  }
+
+  salvarGatos();
+
+  publicarTexto(feedResumoHoje, montarResumoDia());
+
+}
+
+// ==========================================
 // COMANDOS REMOTOS (feed "comando")
 // ==========================================
 
@@ -1377,25 +1779,33 @@ void verificarComandos() {
 
   Adafruit_MQTT_Subscribe *sub = mqtt.readSubscription(10);
 
-  if (sub != &feedComando) {
+  if (sub != &feedComando && sub != &feedConfig) {
 
     return;
 
   }
 
-  String comando = String((char *)feedComando.lastread);
+  String texto = String((char *)sub->lastread);
 
   // Logo apos (re)conectar, descarta o que chegar: evita
   // repetir um comando antigo (ex.: uma "tara") ao acordar
   if (millis() - conexaoMQTT < JANELA_IGNORAR_COMANDOS) {
 
-    Serial.println("[IO] Comando antigo ignorado: " + comando);
+    Serial.println("[IO] Mensagem antiga ignorada: " + texto);
 
     return;
 
   }
 
-  executarComando(comando);
+  if (sub == &feedComando) {
+
+    executarComando(texto);
+
+  } else {
+
+    executarConfig(texto);
+
+  }
 
 }
 
@@ -1490,7 +1900,7 @@ void setup() {
 
   preferencias.begin("smartpet", false);
 
-  carregarTags();
+  carregarGatos();
 
   carregarTotaisDia();
 
@@ -1564,6 +1974,8 @@ void setup() {
   // A assinatura precisa ser registrada antes do connect();
   // a biblioteca reassina sozinha a cada reconexao
   mqtt.subscribe(&feedComando);
+
+  mqtt.subscribe(&feedConfig);
 
   // Zera os totais se o dia mudou enquanto dormia
   verificarNovoDia();
