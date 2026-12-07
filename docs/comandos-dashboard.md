@@ -6,12 +6,12 @@ O comedouro recebe comandos por dois feeds do Adafruit IO: `comando` (troca de m
 
 No dashboard, crie um bloco **Momentary Button** por comando, com *Press Value* igual ao comando e *Release Value* vazio.
 
-| Comando | O que faz | Equivale no botão físico |
-|---|---|---|
-| `normal` | Volta ao modo Normal (LED verde) | - |
-| `cadastro` | Entra no modo Cadastro: a próxima tag lida é cadastrada (LED vermelho) | 1 clique no Normal |
-| `tara` | Faz a tara com a balança **vazia** e entra na Calibração (LED azul piscando) | Clique no Cadastro |
-| `calibrar` | Com o peso de referência (199 g) na balança, calcula e salva o fator e volta ao Normal. Só vale na Calibração | Clique na Calibração |
+| Comando | O que faz |
+|---|---|
+| `normal` | Volta ao modo Normal (LED verde) |
+| `cadastro` | Entra no modo Cadastro: a próxima tag lida é cadastrada (LED vermelho) |
+| `tara` | Faz a tara com a balança **vazia** e entra na Calibração (LED azul piscando) |
+| `calibrar` | Com o peso de referência (199 g) na balança, calcula e salva o fator e volta ao Normal. Só vale na Calibração |
 
 Os comandos não diferenciam maiúsculas de minúsculas. Um comando desconhecido gera um aviso no `historico`.
 
@@ -36,4 +36,5 @@ No dashboard, crie um bloco **Text** ligado ao feed `config`, digite o comando e
 - Espere cerca de 3 s depois que o ESP32 conectar ao Adafruit IO (`Adafruit IO conectado!` no Serial): mensagens que chegam antes são ignoradas, para não repetir um comando antigo ao acordar do deep sleep.
 - Dormindo (LED azul aceso fixo), o ESP32 não recebe comandos: acorde-o pelo sensor de presença (PIR).
 - Depois de um `remover`, use `listar`: a numeração dos gatos muda.
-- Sair do modo Cadastro (por `normal`, pelo botão ou removendo um gato) cancela uma troca de tag pendente.
+- Sair do modo Cadastro (por `normal` ou removendo um gato) cancela uma troca de tag pendente.
+- Sem internet não há como trocar de modo: o comedouro fica no modo em que estava e continua alimentando os gatos já configurados.

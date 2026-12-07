@@ -17,15 +17,20 @@
 // WIFI E ADAFRUIT IO
 // ==========================================
 
-// No Wokwi a rede e sempre "Wokwi-GUEST", sem senha.
-// No projeto real, troque pela rede de casa.
-#define WIFI_SSID     "Wokwi-GUEST"
-#define WIFI_SENHA    ""
-
-// AIO_USUARIO e AIO_CHAVE ficam em secrets.h, que NAO vai
-// para o GitHub. Copie secrets.example.h para secrets.h
-// e preencha com os dados do Adafruit IO.
+// Credenciais (rede WiFi e Adafruit IO) ficam em secrets.h,
+// que NAO vai para o GitHub. Copie secrets.example.h para
+// secrets.h e preencha com os seus dados.
 #include "secrets.h"
+
+// Se o secrets.h nao definir a rede, usa a do Wokwi
+// ("Wokwi-GUEST", sem senha)
+#ifndef WIFI_SSID
+#define WIFI_SSID     "Wokwi-GUEST"
+#endif
+
+#ifndef WIFI_SENHA
+#define WIFI_SENHA    ""
+#endif
 
 #define AIO_SERVIDOR  "io.adafruit.com"
 #define AIO_PORTA     1883
@@ -40,17 +45,12 @@ const long FUSO_HORARIO = -3 * 3600;
 // RFID (SPI com pinos definidos manualmente)
 #define RFID_SS       5
 #define RFID_RST      21
-#define RFID_MOSI     32
+#define RFID_MOSI     17
 #define RFID_MISO     19
 #define RFID_SCK      18
 
 // Servo
-// Atencao: GPIO 12 e pino de boot do ESP32. Se estiver em
-// nivel alto ao ligar, a placa pode nao iniciar.
-#define SERVO_PIN     12
-
-// Botao
-#define BUTTON_PIN    13
+#define SERVO_PIN     4
 
 // LEDs
 #define LED_SLEEP     25
@@ -61,8 +61,8 @@ const long FUSO_HORARIO = -3 * 3600;
 #define PIR_PIN       33
 
 // Balanca HX711
-#define HX_DT         23
-#define HX_SCK        22
+#define HX_DT         22
+#define HX_SCK        23
 
 // ==========================================
 // CONFIGURACOES
@@ -71,8 +71,6 @@ const long FUSO_HORARIO = -3 * 3600;
 #define MAX_GATOS 10
 
 const unsigned long TEMPO_SEM_MOVIMENTO = 60000;
-// Tempo que o botao precisa ficar estavel para valer a leitura
-const unsigned long DEBOUNCE = 40;
 
 const unsigned long TEMPO_MAXIMO_DOSAGEM = 20000;
 
@@ -177,15 +175,15 @@ int indiceTrocaTag = -1;
 // ESTADOS DO SISTEMA
 // ==========================================
 
-// Cada clique no botao avanca o ciclo:
-// NORMAL -> CADASTRO -> CALIBRACAO -> NORMAL
+// O modo e trocado pelo dashboard (feed "comando"):
 //
 // NORMAL:     alimenta os gatos (LED verde)
 // CADASTRO:   registra uma tag nova e volta sozinho ao
 //             NORMAL (LED vermelho)
-// CALIBRACAO: ao entrar, faz a tara com a balanca vazia;
-//             no clique seguinte, le o peso de referencia,
-//             salva o fator e volta ao NORMAL (LED azul piscando)
+// CALIBRACAO: o comando "tara" zera a balanca vazia e entra
+//             aqui; o comando "calibrar" le o peso de
+//             referencia, salva o fator e volta ao NORMAL
+//             (LED azul piscando)
 enum Modo {
   MODO_NORMAL,
   MODO_CADASTRO,
@@ -205,14 +203,6 @@ bool balancaDisponivel = false;
 unsigned long ultimaMovimentacao = 0;
 
 unsigned long ultimaLeitura = 0;
-
-// Debounce do botao: so aceita a mudanca quando a leitura
-// fica igual por DEBOUNCE ms seguidos
-bool estadoEstavelBotao = HIGH;
-
-bool ultimaLeituraBotao = HIGH;
-
-unsigned long mudancaBotao = 0;
 
 unsigned long ultimoPisca = 0;
 
@@ -245,8 +235,11 @@ void conectarWiFi() {
 
   WiFi.mode(WIFI_STA);
 
-  // Canal 6 deixa a conexao mais rapida no Wokwi
-  WiFi.begin(WIFI_SSID, WIFI_SENHA, 6);
+  // Canal 6 deixa a conexao mais rapida no Wokwi. Numa rede
+  // real o canal e desconhecido: 0 procura em todos
+  int canal = strcmp(WIFI_SSID, "Wokwi-GUEST") == 0 ? 6 : 0;
+
+  WiFi.begin(WIFI_SSID, WIFI_SENHA, canal);
 
   unsigned long inicio = millis();
 
@@ -1172,10 +1165,6 @@ void verificarRFID() {
 
   leitor.PCD_StopCrypto1();
 
-  // A dosagem trava o loop por ate 20 s: descarta cliques
-  // feitos nesse meio tempo para nao trocar de modo atrasado
-  sincronizarBotao();
-
 }
 
 // ==========================================
@@ -1237,7 +1226,7 @@ void calcularCalibracao() {
   // ja descontando a tara
   float leituraBruta = balanca.get_value(20);
 
-  // Protege contra calibrar sem peso (ex.: cliques a mais)
+  // Protege contra calibrar sem peso na balanca
   if (fabs(leituraBruta) < LEITURA_MINIMA_CALIBRACAO) {
 
     Serial.println("Leitura muito baixa: nenhum peso detectado.");
@@ -1271,48 +1260,8 @@ void calcularCalibracao() {
 }
 
 // ==========================================
-// BOTAO
+// MODOS
 // ==========================================
-
-// Considera o estado atual do botao como ja processado.
-// Usado no inicio e depois de operacoes que travam o loop.
-void sincronizarBotao() {
-
-  estadoEstavelBotao = digitalRead(BUTTON_PIN);
-
-  ultimaLeituraBotao = estadoEstavelBotao;
-
-  mudancaBotao = millis();
-
-}
-
-// Retorna true uma unica vez a cada clique (no momento
-// em que o botao e pressionado e se mantem estavel)
-bool cliqueDetectado() {
-
-  bool leitura = digitalRead(BUTTON_PIN);
-
-  // Qualquer oscilacao reinicia a contagem do debounce
-  if (leitura != ultimaLeituraBotao) {
-
-    ultimaLeituraBotao = leitura;
-
-    mudancaBotao = millis();
-
-  }
-
-  if (millis() - mudancaBotao >= DEBOUNCE &&
-      leitura != estadoEstavelBotao) {
-
-    estadoEstavelBotao = leitura;
-
-    return estadoEstavelBotao == LOW;
-
-  }
-
-  return false;
-
-}
 
 void mudarModo(Modo novoModo) {
 
@@ -1351,8 +1300,6 @@ void mudarModo(Modo novoModo) {
 
       }
 
-      Serial.println("(clique de novo para ir a calibracao)");
-
       break;
 
     case MODO_CALIBRACAO:
@@ -1363,7 +1310,7 @@ void mudarModo(Modo novoModo) {
 
       Serial.print(PESO_REFERENCIA_G, 1);
 
-      Serial.println(" g e clique no botao.");
+      Serial.println(" g e envie \"calibrar\" pelo dashboard.");
 
       break;
 
@@ -1377,7 +1324,7 @@ void mudarModo(Modo novoModo) {
 }
 
 // ==========================================
-// ACOES (usadas pelo botao e pelo dashboard)
+// ACOES DO FEED "comando"
 // ==========================================
 
 void acaoNormal() {
@@ -1408,9 +1355,6 @@ void acaoTara() {
 
   }
 
-  // A tara trava o loop por alguns segundos
-  sincronizarBotao();
-
 }
 
 void acaoCalibrar() {
@@ -1428,42 +1372,6 @@ void acaoCalibrar() {
   calcularCalibracao();
 
   mudarModo(MODO_NORMAL);
-
-  // A calibracao trava o loop por alguns segundos
-  sincronizarBotao();
-
-}
-
-void verificarBotao() {
-
-  if (!cliqueDetectado()) {
-
-    return;
-
-  }
-
-  // Cada clique avanca o ciclo NORMAL -> CADASTRO -> CALIBRACAO
-  switch (modo) {
-
-    case MODO_NORMAL:
-
-      acaoCadastro();
-
-      break;
-
-    case MODO_CADASTRO:
-
-      acaoTara();
-
-      break;
-
-    case MODO_CALIBRACAO:
-
-      acaoCalibrar();
-
-      break;
-
-  }
 
 }
 
@@ -1880,9 +1788,6 @@ void setup() {
 
   pinMode(LED_SLEEP, OUTPUT);
 
-  // Configura botao
-  pinMode(BUTTON_PIN, INPUT_PULLUP);
-
   // Configura PIR
   pinMode(PIR_PIN, INPUT);
 
@@ -1890,9 +1795,6 @@ void setup() {
   modo = MODO_NORMAL;
 
   atualizarLEDs();
-
-  // Um botao ja pressionado ao ligar nao conta como clique
-  sincronizarBotao();
 
   // ========================================
   // MEMORIA PERMANENTE
@@ -2025,12 +1927,6 @@ void loop() {
     ultimaMovimentacao = millis();
 
   }
-
-  // ========================================
-  // BOTAO
-  // ========================================
-
-  verificarBotao();
 
   piscarLEDCalibracao();
 

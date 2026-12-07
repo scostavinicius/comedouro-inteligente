@@ -2,35 +2,32 @@
 
 Comedouro automático para gatos. Cada gato usa uma tag RFID na coleira; o comedouro reconhece o gato, libera a porção de ração do perfil dele (controlada por uma balança) e envia o histórico para um dashboard no **Adafruit IO**. Quando não há movimento por 60 s, o ESP32 entra em *deep sleep* e acorda pelo sensor de presença.
 
-> Projeto em desenvolvimento: o circuito foi feito no simulador [Wokwi](https://wokwi.com/projects/480681500123448321) e deve mudar ao ser montado na prática.
+> Projeto em desenvolvimento: o circuito foi feito no simulador [Wokwi](https://wokwi.com/projects/480681500123448321) e já foi testado na montagem física; a pinagem abaixo é a do circuito físico.
 
 ## Funcionalidades
 
 - Identificação do gato por **RFID** (MFRC522).
 - Dosagem por peso: o **servo** abre a comporta e a **balança (HX711)** fecha quando atinge a porção do gato (limite de 20 s).
-- **Troca de modo pelo dashboard** (botões no Adafruit IO) ou **por cliques** no botão físico, que funciona offline (Normal → Cadastro → Calibração → Normal).
+- **Troca de modo pelo dashboard** (botões no Adafruit IO): Normal, Cadastro e Calibração.
 - **Cadastro completo dos gatos** (tag, nome, perfil e porção) salvo na memória flash e editável pelo dashboard, sem alterar o código.
-- **Calibração da balança** pelo dashboard ou pelo botão, com o fator salvo na memória flash.
+- **Calibração da balança** pelo dashboard, com o fator salvo na memória flash.
 - **Economia de energia**: deep sleep após 60 s sem movimento, despertar pelo **sensor PIR**.
 - **Dashboard no Adafruit IO**: histórico de alimentações com horário, último gato, porção liberada, status do comedouro e resumo do dia de cada gato.
-- Funciona **offline**: sem internet o comedouro continua alimentando; só o dashboard deixa de atualizar.
+- Funciona **offline**: sem internet o comedouro continua alimentando os gatos já configurados; o dashboard deixa de atualizar e não dá para trocar de modo, cadastrar ou calibrar.
 
 ## Componentes e ligações
 
 | Componente | Função | Pinos do ESP32 |
 |---|---|---|
-| MFRC522 (RFID) | Lê a tag do gato | SS=5, SCK=18, MOSI=32, MISO=19, RST=21 |
-| Servo | Comporta (0° fechada, 90° aberta) | 12 |
-| HX711 + célula de carga 5 kg | Balança | DT=23, SCK=22 |
+| MFRC522 (RFID) | Lê a tag do gato | SS=5, SCK=18, MOSI=17, MISO=19, RST=21 |
+| Servo | Comporta (0° fechada, 90° aberta) | 4 |
+| HX711 + célula de carga 5 kg | Balança | DT=22, SCK=23 |
 | Sensor PIR | Presença / despertar | 33 |
-| Botão | Troca de modo (ciclo de cliques) | 13 (outro lado no GND) |
 | LED verde | Modo normal | 26 |
 | LED vermelho | Modo cadastro | 27 |
 | LED azul | Calibração (piscando) / deep sleep (aceso) | 25 |
 
 LEDs com resistor de 220 Ω. Na simulação tudo é alimentado em 3,3 V; **na montagem real o servo e o PIR precisam de 5 V** (servo com fonte própria e GND em comum com o ESP32).
-
-> O GPIO 12 (servo) é um pino de *boot* do ESP32: se estiver em nível alto ao ligar, a placa pode não iniciar. Se isso acontecer, troque o servo para outro pino (ex.: 4, 14 ou 15).
 
 ## Estrutura do repositório
 
@@ -39,30 +36,25 @@ LEDs com resistor de 220 Ω. Na simulação tudo é alimentado em 3,3 V; **na mo
 | `sketch.ino` | Código do ESP32 |
 | `diagram.json` | Circuito do Wokwi |
 | `libraries.txt` | Bibliotecas usadas pelo Wokwi |
-| `secrets.example.h` | Modelo das credenciais do Adafruit IO |
+| `secrets.example.h` | Modelo das credenciais (rede WiFi e Adafruit IO) |
 | `secrets.h` | Suas credenciais (**não versionado**, ver `.gitignore`) |
 | `docs/comandos-dashboard.md` | Referência dos comandos aceitos pelo dashboard |
 
 ## Como rodar no Wokwi
 
 1. Crie um projeto ESP32 no Wokwi (ou abra o projeto do grupo) e copie `sketch.ino`, `diagram.json` e `libraries.txt`.
-2. Clique no **"+"** ao lado das abas → *New file* → `secrets.h` e cole o conteúdo de `secrets.example.h`, preenchendo seu usuário e sua AIO Key.
+2. Clique no **"+"** ao lado das abas → *New file* → `secrets.h` e cole o conteúdo de `secrets.example.h`, preenchendo seu usuário e sua AIO Key. **Apague as linhas `WIFI_SSID` e `WIFI_SENHA`**: sem elas é usada a rede do Wokwi.
 3. Inicie a simulação e abra o Serial Monitor. Devem aparecer `conectado!`, `Relogio sincronizado` e `Adafruit IO conectado!`.
 4. **Alimentar:** clique no leitor RFID e escolha uma tag. Durante a dosagem, clique na balança e **aumente o peso** para simular a ração caindo.
-5. **Cadastrar tag:** clique no botão ou no botão `Cadastro` do dashboard (LED vermelho) e aproxime a tag nova. O comedouro volta sozinho ao modo normal. A tag nova fica bloqueada até você definir a porção pelo feed `config` (ver [Gatos cadastrados](#gatos-cadastrados)).
+5. **Cadastrar tag:** use o botão `cadastro` do dashboard (LED vermelho) e aproxime a tag nova. O comedouro volta sozinho ao modo normal. A tag nova fica bloqueada até você definir a porção pelo feed `config` (ver [Gatos cadastrados](#gatos-cadastrados)).
 6. **Calibrar a balança:** veja a seção abaixo.
 7. **Deep sleep:** espere 60 s sem acionar o PIR (LED azul acende); clique no PIR para acordar.
 
-No Wokwi a rede é sempre `Wokwi-GUEST`, sem senha. No projeto físico, altere `WIFI_SSID` e `WIFI_SENHA` no início do `sketch.ino`.
+No circuito físico, preencha `WIFI_SSID` e `WIFI_SENHA` no `secrets.h` com a rede local.
 
-## Modos, botão e dashboard
+## Modos
 
-O modo pode ser trocado pelo dashboard (forma principal) ou pelo botão físico (alternativa offline). Cada clique no botão avança para o próximo modo:
-
-```
-Normal ──clique──► Cadastro ──clique──► Calibração ──clique──► Normal
-(verde)            (vermelho)           (azul piscando)
-```
+O modo é trocado pelos botões do dashboard (feed `comando`):
 
 | Modo | O que faz | LED |
 |---|---|---|
@@ -70,24 +62,19 @@ Normal ──clique──► Cadastro ──clique──► Calibração ──c
 | **Cadastro** | Registra a próxima tag aproximada e volta sozinho ao Normal | Vermelho |
 | **Calibração** | Ajusta a balança (RFID desligado, não dorme) | Azul piscando |
 
-No dashboard, cada ação tem seu próprio botão no feed `comando`, sem precisar seguir o ciclo:
-
-| Botão do dashboard | Equivale no botão físico |
+| Botão do dashboard | O que faz |
 |---|---|
-| `normal` | - (volta direto ao Normal) |
-| `cadastro` | 1 clique no Normal |
-| `tara` | Clique no Cadastro |
-| `calibrar` | Clique na Calibração (só vale nesse modo) |
+| `normal` | Volta ao Normal |
+| `cadastro` | Entra no Cadastro |
+| `tara` | Zera a balança vazia e entra na Calibração |
+| `calibrar` | Calcula o fator com o peso de referência e volta ao Normal (só vale na Calibração) |
 
 **Como calibrar:**
 
-1. Esvazie a balança.
-2. Faça a **tara**: botão `tara` do dashboard, ou clique até o LED vermelho (Cadastro) e clique de novo. O LED azul começa a piscar.
-3. Coloque o peso de referência (`PESO_REFERENCIA_G`, 199 g) e use o botão `calibrar` (ou clique no botão físico): o fator é calculado, salvo na memória e o comedouro volta ao Normal.
+1. Esvazie a balança e use o botão `tara`. O LED azul começa a piscar.
+2. Coloque o peso de referência (`PESO_REFERENCIA_G`, 199 g) e use o botão `calibrar`: o fator é calculado, salvo na memória e o comedouro volta ao Normal.
 
-Se o último clique for dado sem peso na balança, a calibração é recusada e o fator antigo é mantido; por isso, cliques a mais nunca estragam a calibração. Enquanto a balança nunca foi calibrada, é usado o fator padrão `FATOR_PADRAO` (0.42, o valor do Wokwi).
-
-O botão tem debounce por estado estável (40 ms) e cliques feitos durante a dosagem ou a calibração são ignorados.
+Se `calibrar` for enviado sem peso na balança, a calibração é recusada e o fator antigo é mantido. Enquanto a balança nunca foi calibrada, é usado o fator padrão `FATOR_PADRAO` (0.42, o valor do Wokwi).
 
 Comandos do dashboard que chegam nos primeiros 3 s após o ESP32 conectar ao Adafruit IO são ignorados, para não repetir um comando antigo (ex.: uma `tara`) ao acordar do deep sleep. Dormindo, o ESP32 não recebe comandos: acorde-o pelo PIR antes.
 
@@ -96,8 +83,6 @@ Comandos do dashboard que chegam nos primeiros 3 s após o ESP32 conectar ao Ada
 1. Crie uma conta em [io.adafruit.com](https://io.adafruit.com) e copie o usuário e a chave (ícone da chave amarela, *My Key*) para o `secrets.h`.
 2. Em **Feeds → New Feed**, crie os feeds abaixo com estes nomes exatos:
 
-| Feed | Exemplo de valor | Bloco sugerido |
-|---|---|---|
 | Feed | Sentido | Exemplo de valor | Bloco sugerido |
 |---|---|---|---|
 | `historico` | ESP32 → dashboard | `14:32 \| Aurora \| 20.0 g` (e alertas e respostas do `config`) | Stream |
@@ -136,7 +121,7 @@ O perfil é só uma anotação (ex.: "Sobrepeso"): quem define quanto o gato com
 
 ## Segurança
 
-- Nunca coloque a AIO Key no `sketch.ino` nem faça commit do `secrets.h`.
+- Nunca coloque a AIO Key ou a senha do WiFi no `sketch.ino` nem faça commit do `secrets.h`.
 - Projetos salvos no Wokwi podem ser vistos por quem tiver o link; se a chave for exposta, use **Regenerate Key** no Adafruit IO.
 
 ## Próximos passos
@@ -145,4 +130,3 @@ O perfil é só uma anotação (ex.: "Sobrepeso"): quem define quanto o gato com
 - Dividir o `resumo-hoje` em partes: a biblioteca MQTT envia no máximo ~150 bytes por mensagem, e com muitos gatos configurados (ou nomes longos) o resumo pode não ser enviado.
 - Tornar a dosagem não bloqueante (hoje o sistema fica até 20 s parado dosando).
 - Adaptar a alimentação (5 V) para o circuito físico.
-- Se o ESP32 não iniciar com o servo conectado, mover o servo do GPIO 12 (pino de boot) para o 16 ou 17, que ficaram livres.
